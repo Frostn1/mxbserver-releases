@@ -8,10 +8,13 @@ name: Release
 #
 #   msm-v0.1.0      → MSM Windows installer (NSIS), Authenticode-signed, plus the updater's
 #                     signature (.sig) and a signed latest.json
-#   server-v0.1.0   → mxbserver Linux x86-64 binary and Windows x64 exe (Authenticode-signed),
-#                     VERSION, SHA256SUMS and minisign signatures
+#   server-v0.1.0   → mxbserver Linux x86-64 and ARM64 binaries and Windows x64 exe
+#                     (Authenticode-signed), VERSION, SHA256SUMS and minisign signatures
 #   agent-v0.1.0    → mxb-agent: Windows x64 exe (Authenticode-signed), a zip of it with
-#                     install.ps1, a Linux x86-64 binary, and SHA256SUMS over all three
+#                     install.ps1, Linux x86-64 and ARM64 binaries, and SHA256SUMS over all four
+#
+# The ARM64 builds are for the Raspberry Pi 5 on Pi OS 64-bit (Bookworm): built and tested
+# natively on ubuntu-22.04-arm, whose glibc 2.35 is older than Bookworm's 2.36.
 #
 # A suffixed tag (msm-v0.2.0-beta.1) is published as a pre-release.
 #
@@ -302,9 +305,65 @@ jobs:
           $log = Join-Path $env:RUNNER_TEMP 'sign-windows.log'
           if (Test-Path $log) { Get-Content $log } else { Write-Host 'no sign-windows.log (the signing script never ran)' }
 
+  # mxbserver for Linux ARM64 (Raspberry Pi 5). Built from the commit the Windows job built and
+  # added to its draft; the job below hashes and signs it with the rest.
+  server-arm64:
+    name: mxbserver (Linux ARM64)
+    needs: server-windows
+    runs-on: ubuntu-22.04-arm
+    permissions:
+      contents: write # add to the draft release with GITHUB_TOKEN
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - name: Checkout mxbserver (private)
+        uses: actions/checkout@v4
+        with:
+          repository: Frostn1/mxbserver
+          ssh-key: ${{ secrets.MXBSERVER_DEPLOY_KEY }}
+          path: src
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The commit time is the build id, the same as the x86-64 ELF's, so one VERSION is true of both.
+      - name: Pick the source commit
+        env:
+          SHA: ${{ needs.server-windows.outputs.sha }}
+        run: |
+          git -C src checkout -q --detach "$SHA"
+          echo "SOURCE_DATE_EPOCH=$(git -C src log -1 --format=%ct)" >> "$GITHUB_ENV"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      # --quiet: one character per test, so the public log carries no list of test names.
+      - name: Test
+        working-directory: src
+        run: cargo test --workspace --locked --quiet
+
+      - name: Build
+        id: build
+        working-directory: src
+        run: |
+          cargo build --release --locked -p mxbserver
+          echo "version=$(target/release/mxbserver --version)" >> "$GITHUB_OUTPUT"
+
+      - name: Check and add to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist
+          elf=mxbserver-aarch64-unknown-linux-gnu.elf
+          cp src/target/release/mxbserver "dist/$elf"
+          OBJDUMP=objdump READELF=readelf bash src/tools/check_arm64_elf.sh "dist/$elf"
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "dist/$elf"
+
   server:
     name: mxbserver (Linux x86-64) and publish
-    needs: server-windows
+    needs: [server-windows, server-arm64]
     runs-on: ubuntu-latest
     permissions:
       contents: write # publish the release in this repo with GITHUB_TOKEN
@@ -343,15 +402,16 @@ jobs:
         id: meta
         env:
           TAG: ${{ github.ref_name }}
+          WINDOWS_SHA: ${{ needs.server-windows.outputs.sha }}
         run: |
           version="${TAG#server-v}"
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
             echo "::error::'$TAG' is not server-v<major>.<minor>.<patch>[-pre]"
             exit 1
           fi
-          if git -C src rev-parse -q --verify "refs/tags/$TAG^{commit}" >/dev/null; then
-            git -C src checkout -q --detach "refs/tags/$TAG"
-          fi
+          # The commit the Windows and ARM64 jobs built, even if main moved since.
+          git -C src checkout -q --detach "$WINDOWS_SHA"
+          echo "SOURCE_DATE_EPOCH=$(git -C src log -1 --format=%ct)" >> "$GITHUB_ENV"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "sha=$(git -C src rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
           if [[ "$version" == *-* ]]; then echo "prerelease=true"; else echo "prerelease=false"; fi >> "$GITHUB_OUTPUT"
@@ -374,16 +434,23 @@ jobs:
       - name: Package
         env:
           GH_TOKEN: ${{ github.token }}
+          ARM64_VERSION: ${{ needs.server-arm64.outputs.version }}
         run: |
           mkdir dist
           elf=mxbserver-x86_64-unknown-linux-gnu.elf
+          arm=mxbserver-aarch64-unknown-linux-gnu.elf
           cp src/target/release/mxbserver "dist/$elf"
           file "dist/$elf" | grep -q 'ELF 64-bit.*x86-64'
           "dist/$elf" --version > dist/VERSION
-          # The signed Windows exe from the draft release the Windows job made.
+          # mxbserver ctl update requires the binary to print VERSION exactly, on either CPU.
+          if [[ "$(cat dist/VERSION)" != "$ARM64_VERSION" ]]; then
+            echo "::error::the ARM64 ELF prints '$ARM64_VERSION', VERSION says '$(cat dist/VERSION)'"
+            exit 1
+          fi
+          # The signed Windows exe and the ARM64 ELF from the draft release the other jobs made.
           gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --dir dist \
-            --pattern mxbserver-x86_64-pc-windows-msvc.exe
-          (cd dist && sha256sum "$elf" mxbserver-x86_64-pc-windows-msvc.exe VERSION > SHA256SUMS)
+            --pattern mxbserver-x86_64-pc-windows-msvc.exe --pattern "$arm"
+          (cd dist && sha256sum "$elf" "$arm" mxbserver-x86_64-pc-windows-msvc.exe VERSION > SHA256SUMS)
           # Bike-set manifests: ids and check words only, no licensed payload. Box installs take
           # them from here. They are listed in SHA256SUMS, so the signature covers them.
           if compgen -G "src/config/bike-sets/*.toml" >/dev/null; then
@@ -410,13 +477,15 @@ jobs:
           trap 'rm -f "$keyfile"' EXIT
           elf=mxbserver-x86_64-unknown-linux-gnu.elf
           comment="mxbserver $TAG $SHA"
-          for f in SHA256SUMS "$elf" mxbserver-x86_64-pc-windows-msvc.exe; do
+          for f in SHA256SUMS "$elf" mxbserver-aarch64-unknown-linux-gnu.elf mxbserver-x86_64-pc-windows-msvc.exe; do
             printf '%s\n' "$PASSWORD" | minisign -S -s "$keyfile" -m "dist/$f" -x "dist/$f.minisig" \
               -c "mxbserver release signature" -t "$comment" >/dev/null
           done
           if [[ -f minisign.pub ]]; then
             minisign -V -p minisign.pub -m dist/SHA256SUMS -x dist/SHA256SUMS.minisig >/dev/null
             minisign -V -p minisign.pub -m "dist/$elf" -x "dist/$elf.minisig" >/dev/null
+            minisign -V -p minisign.pub -m dist/mxbserver-aarch64-unknown-linux-gnu.elf \
+              -x dist/mxbserver-aarch64-unknown-linux-gnu.elf.minisig >/dev/null
             minisign -V -p minisign.pub -m dist/mxbserver-x86_64-pc-windows-msvc.exe \
               -x dist/mxbserver-x86_64-pc-windows-msvc.exe.minisig >/dev/null
             echo "signatures verify against minisign.pub"
@@ -435,9 +504,10 @@ jobs:
         run: |
           notes="$RUNNER_TEMP/notes.md"
           if [[ -f "notes/$TAG.md" ]]; then cat "notes/$TAG.md" > "$notes"; echo >> "$notes"; else : > "$notes"; fi
-          printf '%s\n' "mxbserver $VERSION for Linux x86-64 and Windows x64 ($(cat dist/VERSION)). The Windows exe is signed by Creste LLC. Built from mxbserver \`$SHA\`. Check the download with \`sha256sum -c SHA256SUMS --ignore-missing\` and \`minisign -V -p minisign.pub -m SHA256SUMS\`." >> "$notes"
+          printf '%s\n' "mxbserver $VERSION for Linux x86-64, Linux ARM64 (Raspberry Pi 5, Pi OS 64-bit) and Windows x64 ($(cat dist/VERSION)). The Windows exe is signed by Creste LLC. Built from mxbserver \`$SHA\`. Check the download with \`sha256sum -c SHA256SUMS --ignore-missing\` and \`minisign -V -p minisign.pub -m SHA256SUMS\`." >> "$notes"
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
             dist/mxbserver-x86_64-unknown-linux-gnu.elf dist/mxbserver-x86_64-unknown-linux-gnu.elf.minisig \
+            dist/mxbserver-aarch64-unknown-linux-gnu.elf.minisig \
             dist/mxbserver-x86_64-pc-windows-msvc.exe.minisig \
             dist/VERSION dist/SHA256SUMS dist/SHA256SUMS.minisig dist/*.toml
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file "$notes" --draft=false --latest=false
@@ -554,7 +624,7 @@ jobs:
         run: |
           flags=()
           if [[ "$PRERELEASE" == "true" ]]; then flags+=(--prerelease); fi
-          notes="mxb-agent $VERSION: runs an MX Bikes dedicated server and lets MXB Servers manage it (track changes, track uploads, dedicated.ini, logs, start/stop). Windows: \`mxb-agent-windows-x64.zip\` (signed by Creste LLC, with install.ps1). Linux x86-64: \`mxb-agent-linux-x86_64\` (\`sudo ./mxb-agent-linux-x86_64 install --game-dir <folder>\`). MXB Servers can install it for you (Edit server > mxb-agent). Check downloads with \`sha256sum -c SHA256SUMS\`. Built from mxbserver \`$SHA\`."
+          notes="mxb-agent $VERSION: runs an MX Bikes dedicated server and lets MXB Servers manage it (track changes, track uploads, dedicated.ini, logs, start/stop). Windows: \`mxb-agent-windows-x64.zip\` (signed by Creste LLC, with install.ps1). Linux x86-64: \`mxb-agent-linux-x86_64\` (\`sudo ./mxb-agent-linux-x86_64 install --game-dir <folder>\`). Linux ARM64 (Raspberry Pi 5): \`mxb-agent-linux-aarch64\`, for native mxbserver only. MXB Servers can install it for you (Edit server > mxb-agent). Check downloads with \`sha256sum -c SHA256SUMS\`. Built from mxbserver \`$SHA\`."
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
@@ -571,9 +641,51 @@ jobs:
           $log = Join-Path $env:RUNNER_TEMP 'sign-windows.log'
           if (Test-Path $log) { Get-Content $log } else { Write-Host 'no sign-windows.log (the signing script never ran)' }
 
+  agent-linux-arm64:
+    name: mxb-agent (Linux ARM64)
+    needs: agent-windows
+    runs-on: ubuntu-22.04-arm
+    permissions:
+      contents: write # add to the draft release with GITHUB_TOKEN
+    steps:
+      - name: Checkout mxbserver (private)
+        uses: actions/checkout@v4
+        with:
+          repository: Frostn1/mxbserver
+          ssh-key: ${{ secrets.MXBSERVER_DEPLOY_KEY }}
+          path: src
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Pick the source commit
+        env:
+          SHA: ${{ needs.agent-windows.outputs.sha }}
+        run: |
+          git -C src checkout -q --detach "$SHA"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Test
+        working-directory: src/apps/agent
+        run: cargo test --locked --quiet
+
+      - name: Build
+        working-directory: src/apps/agent
+        run: cargo build --release --locked --bin mxb-agent
+
+      - name: Check and add to the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist
+          cp src/apps/agent/target/release/mxb-agent dist/mxb-agent-linux-aarch64
+          OBJDUMP=objdump READELF=readelf bash src/tools/check_arm64_elf.sh dist/mxb-agent-linux-aarch64
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" dist/mxb-agent-linux-aarch64
+
   agent-linux:
     name: mxb-agent (Linux x86-64) and publish
-    needs: agent-windows
+    needs: [agent-windows, agent-linux-arm64]
     runs-on: ubuntu-latest
     permissions:
       contents: write # add to and publish the release with GITHUB_TOKEN
@@ -614,8 +726,8 @@ jobs:
           cp src/apps/agent/target/release/mxb-agent dist/mxb-agent-linux-x86_64
           file dist/mxb-agent-linux-x86_64 | grep -q 'ELF 64-bit.*x86-64'
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
-            --pattern mxb-agent-windows-x64.exe --pattern mxb-agent-windows-x64.zip
-          (cd dist && sha256sum mxb-agent-windows-x64.exe mxb-agent-windows-x64.zip mxb-agent-linux-x86_64 > SHA256SUMS)
+            --pattern mxb-agent-windows-x64.exe --pattern mxb-agent-windows-x64.zip --pattern mxb-agent-linux-aarch64
+          (cd dist && sha256sum mxb-agent-windows-x64.exe mxb-agent-windows-x64.zip mxb-agent-linux-x86_64 mxb-agent-linux-aarch64 > SHA256SUMS)
           cat dist/SHA256SUMS
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" dist/mxb-agent-linux-x86_64 dist/SHA256SUMS
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false

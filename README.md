@@ -11,8 +11,8 @@ Open [Releases](../../releases):
 | Release | File | For |
 | --- | --- | --- |
 | `MXB Servers x.y.z` | `MXB-Servers-x.y.z-x64-setup.exe` | Windows 10/11 x64. Signed by Creste LLC. |
-| `mxbserver x.y.z` | `mxbserver-x86_64-pc-windows-msvc.exe` (signed by Creste LLC), `mxbserver-x86_64-unknown-linux-gnu.elf` (each + `.minisig`), `VERSION`, `SHA256SUMS`, `SHA256SUMS.minisig`, `oem-*.toml` bike sets (built in since 0.1.5; only for old `[bike_set]` configs) | Windows 10/11 x64 and Linux x86-64 servers |
-| `mxb-agent x.y.z` | `mxb-agent-windows-x64.zip` (signed exe + `install.ps1`), `mxb-agent-windows-x64.exe`, `mxb-agent-linux-x86_64`, `SHA256SUMS` | The helper next to an official MX Bikes dedicated server that MXB Servers installs and pairs |
+| `mxbserver x.y.z` | `mxbserver-x86_64-pc-windows-msvc.exe` (signed by Creste LLC), `mxbserver-x86_64-unknown-linux-gnu.elf`, `mxbserver-aarch64-unknown-linux-gnu.elf` (each + `.minisig`), `VERSION`, `SHA256SUMS`, `SHA256SUMS.minisig`, `oem-*.toml` bike sets (built in since 0.1.5; only for old `[bike_set]` configs) | Windows 10/11 x64, Linux x86-64 and Linux ARM64 (Raspberry Pi 5, Pi OS 64-bit Bookworm) servers |
+| `mxb-agent x.y.z` | `mxb-agent-windows-x64.zip` (signed exe + `install.ps1`), `mxb-agent-windows-x64.exe`, `mxb-agent-linux-x86_64`, `mxb-agent-linux-aarch64`, `SHA256SUMS` | The helper next to an official MX Bikes dedicated server that MXB Servers installs and pairs |
 
 Setting up a server on Windows with MXB Servers (folders, BAT file, admin access, common errors): [docs/msm-windows-setup.md](docs/msm-windows-setup.md).
 
@@ -38,8 +38,8 @@ minisign -V -p minisign.pub -m SHA256SUMS -x SHA256SUMS.minisig
 | Tag | Builds |
 | --- | --- |
 | `msm-v0.1.0` | MXB Servers: NSIS installer, Authenticode-signed with Azure Artifact Signing |
-| `server-v0.1.0` | mxbserver: Windows x64 exe built and Authenticode-signed on Windows, Linux ELF on Ubuntu, `SHA256SUMS` over both, minisign signatures. Release notes start with `notes/<tag>.md` when it exists. The release stays a draft until every file is attached |
-| `agent-v0.1.0` | mxb-agent (`apps/agent`): Windows x64 exe Authenticode-signed and zipped with `install.ps1`, Linux x86-64 binary, `SHA256SUMS` over all of them. The tag's version must match `apps/agent/Cargo.toml`. The release stays a draft until every file and `SHA256SUMS` are attached |
+| `server-v0.1.0` | mxbserver: Windows x64 exe built and Authenticode-signed on Windows, Linux x86-64 ELF on Ubuntu, Linux ARM64 ELF on ubuntu-22.04-arm (same commit and build id), `SHA256SUMS` over all of them, minisign signatures. Release notes start with `notes/<tag>.md` when it exists. The release stays a draft until every file is attached |
+| `agent-v0.1.0` | mxb-agent (`apps/agent`): Windows x64 exe Authenticode-signed and zipped with `install.ps1`, Linux x86-64 and ARM64 binaries, `SHA256SUMS` over all of them. The tag's version must match `apps/agent/Cargo.toml`. The release stays a draft until every file and `SHA256SUMS` are attached |
 
 A tag with a suffix (`msm-v0.2.0-beta.1`) is published as a pre-release.
 

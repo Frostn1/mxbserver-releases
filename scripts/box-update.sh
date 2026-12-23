@@ -54,7 +54,7 @@ TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 fetch() { run curl -fsSL --proto '=https' --retry 3 -o "$TMP/$2" "https://github.com/$REPO/releases/download/$1/$2"; }
 
-elf=mxbserver-x86_64-unknown-linux-gnu.elf
+elf="mxbserver-$(uname -m)-unknown-linux-gnu.elf"
 fetch "$TAG" "$elf"
 fetch "$TAG" SHA256SUMS
 fetch "$TAG" SHA256SUMS.minisig
