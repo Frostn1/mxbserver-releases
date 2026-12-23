@@ -269,7 +269,8 @@ install_native() {
   local tag
   tag=$(latest_tag server-v)
   [[ -n "$tag" ]] || die "no published server-v* release in $REPO"
-  local elf=mxbserver-x86_64-unknown-linux-gnu.elf
+  local elf
+  elf="mxbserver-$(uname -m)-unknown-linux-gnu.elf"
   fetch "$tag" "$elf" "$TMP/$elf"
   fetch "$tag" SHA256SUMS "$TMP/SHA256SUMS"
   fetch "$tag" SHA256SUMS.minisig "$TMP/SHA256SUMS.minisig"
